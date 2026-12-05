@@ -2,7 +2,7 @@
 
 Apps Script rules that label and archive Gmail so the inbox stays empty. Dry run, undo, hourly trigger. Never deletes.
 
-No live demo: it runs inside your own Google account. No CI badge yet, because the repo has no CI workflow.
+No live demo: it runs inside your own Google account. CI runs the unit tests for the skill's helper script; `Code.gs` itself has no automated tests yet.
 
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
@@ -11,6 +11,7 @@ No live demo: it runs inside your own Google account. No CI badge yet, because t
 - [Data and privacy](#data-and-privacy)
 - [What and why](#what-and-why)
 - [Quick start](#quick-start)
+- [Claude skill](#claude-skill)
 - [Architecture](#architecture)
 - [Key decisions](#key-decisions)
 - [Tech stack](#tech-stack)
@@ -95,6 +96,34 @@ Copy-paste, no tools needed:
 
 Prefer help writing rules? Open this folder in Claude Code and say **"Follow PROMPT.md."**
 
+## Claude skill
+
+[`skill/gmail-sorter/`](skill/gmail-sorter) is a Claude skill for the part the script can't do: the
+judgement calls. The script sorts what a Gmail search can describe; the skill works through what is
+left, through Claude's Gmail connector, under the same rules (label, then archive; never delete,
+send or mark spam).
+
+| Piece | What it does |
+|---|---|
+| [`SKILL.md`](skill/gmail-sorter/SKILL.md) | The workflow: rules pass, judgement pass, what must stay visible, report, undo |
+| [`scripts/gmail_rules.py`](skill/gmail-sorter/scripts/gmail_rules.py) | Validates the rules, journals every change, prints an undo plan for any run, suggests sender rules from repeated decisions, exports `Rules.local.gs` |
+| [`references/agent-brief.md`](skill/gmail-sorter/references/agent-brief.md) | Brief for one background agent per label on a large backlog |
+| [`references/design-notes.md`](skill/gmail-sorter/references/design-notes.md) | What was borrowed from other tools (surveyed December 2026) and the Gmail limits that matter |
+
+The two halves share one rule shape. `python3 skill/gmail-sorter/scripts/gmail_rules.py export
+gmail_rules.json` writes a `Rules.local.gs` that `Code.gs` reads, with narrow rules first, then
+sender rules, then the broad category sweeps.
+
+Unlike the script, the skill does send email metadata (sender, subject, snippet, and a body when
+metadata can't settle it) to Claude, because Claude is doing the reading. Its rules file and
+journal name your senders, so both are git-ignored.
+
+**Status:** the helper script has unit tests that run in CI. The skill has not been run against a
+live mailbox yet.
+
+To use it, package the folder as a `.skill` file (zip it with `SKILL.md` inside `gmail-sorter/`) and
+add it to Claude, or open this repo in Claude Code and ask it to follow `skill/gmail-sorter/SKILL.md`.
+
 ## Architecture
 
 ```mermaid
@@ -168,9 +197,18 @@ Then run the functions from the editor at [script.google.com](https://script.goo
 
 ## Testing and quality
 
-There are no automated tests and no CI in this repo. The logic was checked by hand against a mocked
-Gmail in Node (label-before-archive order, first-rule-wins, undo), but that mock isn't committed.
-The built-in safety net is `dryRun()` before any live run, and `undoLastRun()` after one.
+`Code.gs` has no automated tests. Its logic was checked by hand against a mocked Gmail in Node
+(label-before-archive order, first-rule-wins, undo), but that mock isn't committed. The built-in
+safety net is `dryRun()` before any live run, and `undoLastRun()` after one.
+
+The skill's helper script has unit tests
+([`test_gmail_rules.py`](skill/gmail-sorter/scripts/test_gmail_rules.py)): rule validation, refusal
+of unsafe actions in the journal, undo order, sender suggestions and the `Rules.local.gs` export.
+CI ([`tests.yml`](.github/workflows/tests.yml)) runs them on every push and pull request:
+
+```sh
+python -m unittest discover -s skill/gmail-sorter/scripts -p "test_*.py"
+```
 
 ## Performance
 
@@ -200,12 +238,14 @@ inbox threads per run (`MAX_THREADS_PER_RULE`), so a large backlog takes several
 | Keeping your senders private | [`.gitignore`](.gitignore) |
 | Guided setup with Claude | [`PROMPT.md`](PROMPT.md) |
 | Prompt used for the original backlog | [`docs/agent-prompt.md`](docs/agent-prompt.md) |
+| Claude skill for the judgement calls | [`skill/gmail-sorter/`](skill/gmail-sorter) |
+| Rules check, journal, undo plan, export | [`skill/gmail-sorter/scripts/gmail_rules.py`](skill/gmail-sorter/scripts/gmail_rules.py) |
 
 ## Limitations, what I learned, what's next
 
 **Limitations**
 
-- Not yet run against a live mailbox; no automated tests or CI.
+- Neither the script nor the skill has been run against a live mailbox yet; `Code.gs` has no automated tests.
 - At most 100 threads per rule per run, and Apps Script quotas cap how much one account can do a day.
 - Undo only covers the last live run that matched something. `moveLabelBackToInbox` is broader and
   can also bring back mail you archived yourself.
@@ -228,8 +268,10 @@ inbox threads per run (`MAX_THREADS_PER_RULE`), so a large backlog takes several
 **What's next**
 
 - A weekly review queue of unmatched senders with a suggested label.
-- Learn from corrections, so moving a thread by hand updates the rule.
-- A log sheet of every action, for audit and undo beyond the last run.
+- The skill now covers two earlier items for mail it handles: a journal of every action with undo
+  for any run, and sender rules learned from repeated decisions. The script still only undoes its
+  last run.
+- Run the skill on a live mailbox and record the results here.
 - Ideas to borrow: gmailctl's rule tests, Inbox Zero's learned sender patterns, gmail-automata's
   error label for threads that fail mid-run.
 - Commit an `appsscript.json` to pin the runtime and scopes.

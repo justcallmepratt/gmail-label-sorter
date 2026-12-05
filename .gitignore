@@ -1,2 +1,7 @@
 # Your own rules name your senders. Keep them out of the public repo.
 Rules.local.gs
+
+# The skill's rules and journal name your senders and subjects. Keep them out of the repo too.
+gmail_rules.json
+gmail_journal.jsonl
+__pycache__/
