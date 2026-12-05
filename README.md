@@ -2,7 +2,9 @@
 
 Apps Script rules that label and archive Gmail so the inbox stays empty. Dry run, undo, hourly trigger. Never deletes.
 
-No live demo: it runs inside your own Google account. No CI or licence badges yet, because the repo has no CI workflow and no licence file.
+No live demo: it runs inside your own Google account. No CI badge yet, because the repo has no CI workflow.
+
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
 
 ## Contents
 
@@ -234,4 +236,4 @@ inbox threads per run (`MAX_THREADS_PER_RULE`), so a large backlog takes several
 
 ## Licence
 
-No licence file yet.
+MIT. See [LICENSE](LICENSE).
