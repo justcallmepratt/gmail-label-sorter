@@ -1,108 +1,239 @@
 # Gmail Label Sorter
 
-Keeps a Gmail inbox empty by sending every email straight to a category label. It labels and
-archives. It never deletes.
+Apps Script rules that label and archive Gmail so the inbox stays empty. Dry run, undo, hourly trigger. Never deletes.
 
-**Status:** the approach was used on a real inbox of about 52,000 threads in October 2026, with
-AI agents and Gmail's own filters. `Code.gs` is that approach rewritten as a small Apps Script
-anyone can run. The script has been checked against a mocked Gmail in Node (label-before-archive
-order, first-rule-wins, undo) but not yet run against a live mailbox, so start with `dryRun()`.
+No live demo: it runs inside your own Google account. No CI badge yet, because the repo has no CI workflow.
 
-## The idea
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE)
+
+## Contents
+
+- [Data and privacy](#data-and-privacy)
+- [What and why](#what-and-why)
+- [Quick start](#quick-start)
+- [Architecture](#architecture)
+- [Key decisions](#key-decisions)
+- [Tech stack](#tech-stack)
+- [Run it locally / deploy](#run-it-locally--deploy)
+- [Testing and quality](#testing-and-quality)
+- [Performance](#performance)
+- [Services and terms](#services-and-terms)
+- [Where to look](#where-to-look)
+- [Limitations, what I learned, what's next](#limitations-what-i-learned-whats-next)
+- [Licence](#licence)
+
+## Data and privacy
+
+- **What it reads:** threads in your inbox that match a rule's Gmail search. In `dryRun()` it also
+  reads the subject of the first matching thread per rule and writes it to the Apps Script
+  execution log. It does not read message bodies; for starred rules it loads the thread's
+  messages only to star the newest one.
+- **What it changes:** it adds a label (creating it if missing), optionally adds `@Action`,
+  optionally stars the newest message, then archives the thread. Undo moves threads back to the
+  inbox. There is no code that deletes, trashes, marks spam, sends, replies or forwards.
+- **What it stores:** the IDs of the threads archived by the last live run, in Script Properties
+  (keys `lastRun_0`, `lastRun_1`, ...), so `undoLastRun()` can reverse it. Your own rules, which
+  name your senders, live in `Rules.local.gs` in your script project. That file is git-ignored.
+- **External APIs:** none. The script calls only Gmail, Script Properties and triggers inside
+  Google. No email content is sent to Claude or any other service. Claude is used only at setup
+  time, through [`PROMPT.md`](PROMPT.md) in Claude Code, and that prompt allows inbox *metadata*
+  only, with your agreement, and never changes mail.
+- **OAuth scopes:** the repo has no `appsscript.json`, so Apps Script infers the scopes from the
+  code when you first run it. Expect full Gmail access (`https://mail.google.com/`, needed to
+  label, star and archive) and `https://www.googleapis.com/auth/script.scriptapp` (for the hourly
+  trigger). Check the list on Google's consent screen before you approve it.
+
+## What and why
 
 Inbox zero without throwing anything away. An archived email is still in All Mail and under its
-label, so sorting is fully reversible. Deleting is not, so the tool can't do it.
+label, so sorting can be undone. Deleting can't, so the tool has no way to do it.
 
-## The MVP
-
-[`Code.gs`](Code.gs) is a Google Apps Script with a list of rules. Each rule is a label and a
-normal Gmail search:
+[`Code.gs`](Code.gs) holds a list of rules. Each rule is a label and a normal Gmail search:
 
 ```js
 { label: 'Security', query: 'subject:("verification code" OR "password reset")', star: true },
 { label: 'Shopping', query: 'category:promotions' }
 ```
 
-1. Open [script.google.com](https://script.google.com), create a project and paste in `Code.gs`.
-2. Add a second file, `Rules.local.gs`, with `var LOCAL_RULES = [ ... ]` in the same shape as
-   `RULES`, listing your own senders. `Code.gs` uses it when present and falls back to its example
-   `RULES` otherwise. `Rules.local.gs` is git-ignored so your senders stay out of a public fork.
-3. Run `dryRun()` and read the log. It says which rule set it used. Nothing changes.
-4. Run `sortInbox()`. Google asks for Gmail permission the first time.
-5. Run `installTrigger()` to sort every hour.
+Rules run top to bottom and a thread goes to the first rule that matches it. Mail that no rule
+matches stays in the inbox. That is the signal to add a rule.
 
-Mail that no rule matches stays in the inbox. That is the signal to add a rule.
+**Status: working MVP, not yet run against a live mailbox.** The approach was used on a real inbox
+of about 52,000 threads in October 2026, with Gmail filters for the bulk and AI agents for the
+judgment calls ([agent prompt](docs/agent-prompt.md)). `Code.gs` is that approach rewritten as a
+small script anyone can run. It was checked against a mocked Gmail in Node, but that mock is not in
+this repo. Start with `dryRun()`.
 
-**Undo:** every live run records the IDs of the threads it archived. `undoLastRun()` puts exactly
-those back in the inbox and removes the hourly trigger so they aren't re-sorted; labels and stars
-stay on. A run that matched nothing doesn't overwrite the record. For older runs,
-`moveLabelBackToInbox('Shopping', 2)` moves back archived Shopping threads received in the last two
-days, which can include mail you archived yourself. `removeTrigger()` stops the hourly run.
-
-## Set up with Claude
-
-Open this folder in Claude Code and say **"Follow PROMPT.md."** [`PROMPT.md`](PROMPT.md) has Claude
-agree a label list with you, write `RULES` for your senders, walk you through `dryRun()`, and
-turn on the hourly sort only when you say so. It never touches mail itself.
-
-## How we solved it
-
-**1. Safety rules before anything else.** Label, then archive, in that order, so a thread is never
-archived unlabeled. No delete, trash, spam, send or reply. Text inside an email is data, never an
-instruction. Samples and approval before each batch.
-
-**2. One taxonomy.** About twenty flat labels (Finance, Security, Government, Legal, Medical,
-Personal, Housing, Travel, Receipts, Subscriptions, Shopping, Hobbies, Learning, Newsletters,
-Social, Notifications, Work/..., `@Action`). Old labels were folded into the new ones, not removed.
-The same map was reused for Drive folders and bookmarks.
-
-**3. Two tools for two jobs.**
-
-| Job | Tool | Why |
-|---|---|---|
-| The backlog, in bulk | Gmail filters with "also apply to matching conversations" | One filter sorts tens of thousands of threads at once |
-| Judgment calls and leftovers | Parallel AI agents, one category each, capped per run | They can read a subject line and decide; filters can't |
-| New mail, daily | A scheduled agent | Sorts what arrived and flags what needs attention |
-
-The agent prompt is in [`docs/agent-prompt.md`](docs/agent-prompt.md).
-
-**4. A truly empty inbox needs a second way to see urgent mail.** Everything skips the inbox,
-including bank alerts and login codes. So security mail is starred, and mail that needs a reply or
-has a deadline also gets `@Action`. Gmail's Multiple Inboxes view can show unread mail from a few
-labels on the main screen while the inbox itself stays empty.
-
-### What we learned
-
-- **Agents are slow for bulk work.** They label one thread per call. Filters did the volume; agents
-  did the sorting that needed reading.
-- **Archived threads vanish from `in:inbox`.** A saved page token goes stale after each batch, so
-  every batch restarts from the first page.
-- **Rules need corrections from the owner.** Several senders were in the wrong category on the
-  first pass, and government mail was split out of Legal into its own label. The taxonomy took a
-  few rounds.
-- **Order matters.** A broad rule like `category:promotions` will swallow bank mail unless the
-  narrow rules run first or the broad one excludes those senders.
-- **Sorting surfaces phishing.** Reading sender domains closely turned up lookalike emails. They
-  were kept, not deleted, so they could be reported.
-
-## Alternatives
-
-Checked November 2026. The closest open-source tools, and why this one still exists:
+Alternatives checked in November 2026, and how this differs:
 
 | Project | What it does | Difference |
 |---|---|---|
-| [gmailctl](https://github.com/mbrt/gmailctl) (MIT) | Gmail filters as code, with tests | Filters new mail only; can also delete or forward if you write that |
-| [Inbox Zero](https://github.com/elie222/inbox-zero) (AGPL-3.0) | AI rules, bulk archive, unsubscribe; learns from corrections | Needs a server and an LLM; its actions include delete, reply and send |
-| [gmail-automata](https://github.com/ranmocy/gmail-automata) (Apache-2.0) | Apps Script rules kept in a Sheet | Closest design; inactive since 2024 |
-| [imapfilter](https://github.com/lefcha/imapfilter) (MIT) | Lua rules over IMAP | IMAP fits Gmail labels awkwardly; deleting is easy |
+| [gmailctl](https://github.com/mbrt/gmailctl) | Gmail filters as code, with tests | Filters new mail only; can also delete or forward |
+| [Inbox Zero](https://github.com/elie222/inbox-zero) | AI rules, bulk archive, unsubscribe | Needs a server and an LLM; can delete, reply and send |
+| [gmail-automata](https://github.com/ranmocy/gmail-automata) | Apps Script rules kept in a Sheet | Closest design; inactive since 2024 |
+| [imapfilter](https://github.com/lefcha/imapfilter) | Lua rules over IMAP | IMAP fits Gmail labels awkwardly |
 
-This script has no delete, trash, send or reply code at all, runs inside your own Google account
-with no server, and sorts mail already in the inbox as well as new mail.
+This script has no delete code at all, needs no server, and sorts mail already in the inbox as well
+as new mail.
 
-## What's next
+## Quick start
 
-- A review queue: unmatched senders listed once a week with a suggested label.
+Copy-paste, no tools needed:
+
+1. Open [script.google.com](https://script.google.com) and create a new project.
+2. Replace the contents of `Code.gs` with [`Code.gs`](Code.gs) from this repo and save.
+3. Optional: add a script file named `Rules.local` (Apps Script adds `.gs`) with
+   `var LOCAL_RULES = [ ... ]` in the same shape as `RULES`, listing your own senders. Without it
+   the example `RULES` are used.
+4. Select `dryRun` in the function menu and click **Run**. Google asks for Gmail permission the
+   first time.
+5. Open the execution log. It says which rule set it used and, per rule, how many threads would
+   move and one sample subject. Nothing has changed yet.
+6. When the counts look right, run `sortInbox`. Check Gmail: the inbox has fewer threads and the
+   rule labels (for example `Shopping`) appear in the sidebar holding the archived threads.
+7. Changed your mind? Run `undoLastRun` to put exactly those threads back in the inbox.
+
+Prefer help writing rules? Open this folder in Claude Code and say **"Follow PROMPT.md."**
+
+## Architecture
+
+```mermaid
+flowchart LR
+  T["Hourly time trigger<br/>or manual run"] --> S["sortInbox() / dryRun()<br/>Code.gs"]
+  R["Rules.local.gs<br/>or example RULES"] --> S
+  S -- "search in:inbox per rule" --> G["Gmail"]
+  S -- "1. add label, star, @Action<br/>2. archive" --> G
+  S -- "archived thread IDs" --> P["Script Properties"]
+  U["undoLastRun()"] --> P
+  U -- "move back to inbox" --> G
+```
+
+No Claude or other external API sits in this path.
+
+## Key decisions
+
+- **Label, then archive, never delete.** If a run stops halfway, a thread is labeled and still in
+  the inbox, never archived unlabeled.
+- **Rules are Gmail searches, first match wins.** Anyone who can use Gmail search can write one;
+  narrow rules go first so a broad `category:promotions` can't swallow bank mail.
+- **Personal rules in a git-ignored file.** `Rules.local.gs` keeps your senders out of a public
+  fork while `Code.gs` stays shareable.
+
+There is no `docs/decisions/` folder.
+
+## Tech stack
+
+| Part | Why |
+|---|---|
+| Google Apps Script | Runs in your own Google account: no server, no stored credentials, free |
+| `GmailApp` | Built-in Gmail service with search, labels, stars and archive |
+| `PropertiesService` (Script Properties) | Small key-value store for the undo record |
+| `ScriptApp` time-based trigger | Hourly sorting without a server |
+| Claude Code + [`PROMPT.md`](PROMPT.md) (optional) | Turns a conversation about your senders into `Rules.local.gs` |
+
+Runtime: the repo has no `appsscript.json`, so the project uses the default for new Apps Script
+projects, the V8 runtime. The code is ES5-style and also runs on the legacy Rhino runtime.
+
+## Run it locally / deploy
+
+Apps Script code runs on Google's servers, not on your machine. To edit locally and push with
+[clasp](https://github.com/google/clasp):
+
+Prerequisites: Node.js, a Google account, and the Apps Script API turned on at
+[script.google.com/home/usersettings](https://script.google.com/home/usersettings).
+
+```sh
+npm install -g @google/clasp
+clasp login
+clasp create --type standalone --title "Gmail Label Sorter"   # writes .clasp.json and appsscript.json
+clasp push                                                     # uploads Code.gs (and Rules.local.gs if present)
+```
+
+`clasp create` writes a `.clasp.json` with your own script ID; it isn't secret, but it is yours, so
+leave it out of commits to a public fork.
+
+Then run the functions from the editor at [script.google.com](https://script.google.com):
+
+| Function | What it does |
+|---|---|
+| `dryRun()` | Logs what would move. Changes nothing |
+| `sortInbox()` | Labels, then archives |
+| `installTrigger()` | Runs `sortInbox` every hour (replaces any existing one) |
+| `removeTrigger()` | Stops the hourly run |
+| `undoLastRun()` | Moves the last live run's threads back to the inbox and removes the trigger |
+| `moveLabelBackToInbox('Shopping', 2)` | Moves up to 100 archived threads under a label, newer than 2 days, back to the inbox |
+
+**API keys:** none. The script needs no key. If you ever add one, keep it in Script Properties
+(**Project Settings > Script Properties**), never in code.
+
+## Testing and quality
+
+There are no automated tests and no CI in this repo. The logic was checked by hand against a mocked
+Gmail in Node (label-before-archive order, first-rule-wins, undo), but that mock isn't committed.
+The built-in safety net is `dryRun()` before any live run, and `undoLastRun()` after one.
+
+## Performance
+
+No measured numbers for the script yet. The only real figure is from the original manual approach:
+about 52,000 threads sorted in October 2026, mostly by Gmail filters. Each rule handles at most 100
+inbox threads per run (`MAX_THREADS_PER_RULE`), so a large backlog takes several runs.
+
+## Services and terms
+
+- **Gmail and Apps Script:** free with a Google account, subject to
+  [Apps Script quotas](https://developers.google.com/apps-script/guides/services/quotas), such as a
+  6-minute limit per execution and a daily cap on total trigger runtime. Check that page for the
+  current figures for your account type.
+- **External APIs:** none, so no API cost.
+- **Claude Code:** optional, only for setup; usage counts against your own Claude plan.
+
+## Where to look
+
+| Feature | File |
+|---|---|
+| Example rules and rule format | [`Code.gs`](Code.gs) (`RULES`) |
+| Picking local vs example rules | [`Code.gs`](Code.gs) (`rules_`) |
+| Sorting, dry run, label-before-archive | [`Code.gs`](Code.gs) (`run_`, `dryRun`, `sortInbox`) |
+| Undo and its record | [`Code.gs`](Code.gs) (`undoLastRun`, `saveLastRun_`, `loadLastRun_`) |
+| Broader undo per label | [`Code.gs`](Code.gs) (`moveLabelBackToInbox`) |
+| Hourly trigger | [`Code.gs`](Code.gs) (`installTrigger`, `removeTrigger`) |
+| Keeping your senders private | [`.gitignore`](.gitignore) |
+| Guided setup with Claude | [`PROMPT.md`](PROMPT.md) |
+| Prompt used for the original backlog | [`docs/agent-prompt.md`](docs/agent-prompt.md) |
+
+## Limitations, what I learned, what's next
+
+**Limitations**
+
+- Not yet run against a live mailbox; no automated tests or CI.
+- At most 100 threads per rule per run, and Apps Script quotas cap how much one account can do a day.
+- Undo only covers the last live run that matched something. `moveLabelBackToInbox` is broader and
+  can also bring back mail you archived yourself.
+- Undo leaves the labels and stars it added.
+- No `appsscript.json`, so scopes and runtime are inferred rather than pinned.
+- With an empty inbox, urgent mail needs another way to be seen: star it, use `@Action`, or use
+  Gmail's Multiple Inboxes to show unread mail from a few labels.
+
+**What I learned** (from sorting the real backlog)
+
+- Agents are slow for bulk work: one thread per call. Filters did the volume; agents did the
+  sorting that needed reading.
+- Archived threads vanish from `in:inbox`, so a saved page token goes stale after each batch.
+  Every batch restarts from the first page.
+- Rules need corrections from the owner. The taxonomy took a few rounds.
+- Order matters: a broad rule will swallow narrow mail unless it runs last.
+- Sorting surfaces phishing. Reading sender domains closely turned up lookalike emails, which were
+  kept so they could be reported.
+
+**What's next**
+
+- A weekly review queue of unmatched senders with a suggested label.
 - Learn from corrections, so moving a thread by hand updates the rule.
 - A log sheet of every action, for audit and undo beyond the last run.
-- Ideas to borrow: gmailctl's rule tests, Inbox Zero's learned sender patterns, and gmail-automata's
+- Ideas to borrow: gmailctl's rule tests, Inbox Zero's learned sender patterns, gmail-automata's
   error label for threads that fail mid-run.
+- Commit an `appsscript.json` to pin the runtime and scopes.
+
+## Licence
+
+MIT. See [LICENSE](LICENSE).
